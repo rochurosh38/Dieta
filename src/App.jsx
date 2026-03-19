@@ -482,23 +482,86 @@ function IngredientesPage({
 function RecipeForm({
   onSave,
   onCancel,
-  ingredientOptions,
+  categories,
+  ingredients,
   initialRecipe,
 }) {
+  const categoriesByParent = useMemo(() => {
+    const grouped = new Map()
+    categories.forEach((cat) => {
+      const parentKey = cat.parentId ?? 'root'
+      if (!grouped.has(parentKey)) grouped.set(parentKey, [])
+      grouped.get(parentKey).push(cat)
+    })
+    grouped.forEach((list) => list.sort((a, b) => a.nombre.localeCompare(b.nombre)))
+    return grouped
+  }, [categories])
+
+  const categoryMap = useMemo(() => new Map(categories.map((cat) => [cat.id, cat])), [categories])
+  const ingredientMap = useMemo(() => new Map(ingredients.map((ing) => [ing.id, ing])), [ingredients])
+
+  const buildCategoryPath = (ingredientId) => {
+    const ingredient = ingredientMap.get(ingredientId)
+    if (!ingredient) return []
+    const path = []
+    let current = categoryMap.get(ingredient.parentId)
+    while (current) {
+      path.unshift(current.id)
+      current = current.parentId ? categoryMap.get(current.parentId) : null
+    }
+    return path
+  }
+
+  const units = ['g', 'kg', 'ml', 'l', 'unidad', 'cucharada', 'cucharadita', 'taza']
+
   const [nombre, setNombre] = useState(initialRecipe?.nombre || '')
-  const [rows, setRows] = useState(
-    initialRecipe?.ingredientes || [{ id: `ri-${crypto.randomUUID()}`, ingredientId: '', cantidad: '', unidad: '' }]
-  )
+  const [rows, setRows] = useState(() => {
+    const baseRows =
+      initialRecipe?.ingredientes || [
+        {
+          id: `ri-${crypto.randomUUID()}`,
+          ingredientId: '',
+          cantidad: '',
+          unidad: '',
+          categoryPath: [],
+        },
+      ]
+    return baseRows.map((row) => ({
+      ...row,
+      categoryPath: row.ingredientId ? buildCategoryPath(row.ingredientId) : row.categoryPath || [],
+    }))
+  })
 
   const addRow = () => {
     setRows((prev) => [
       ...prev,
-      { id: `ri-${crypto.randomUUID()}`, ingredientId: '', cantidad: '', unidad: '' },
+      {
+        id: `ri-${crypto.randomUUID()}`,
+        ingredientId: '',
+        cantidad: '',
+        unidad: '',
+        categoryPath: [],
+      },
     ])
   }
 
   const updateRow = (id, changes) => {
     setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...changes } : row)))
+  }
+
+  const updateCategoryLevel = (rowId, levelIndex, categoryId) => {
+    setRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row
+        const nextPath = row.categoryPath.slice(0, levelIndex)
+        if (categoryId) nextPath[levelIndex] = categoryId
+        return {
+          ...row,
+          categoryPath: nextPath,
+          ingredientId: '',
+        }
+      })
+    )
   }
 
   const removeRow = (id) => {
@@ -520,6 +583,7 @@ function RecipeForm({
       nombre: nombre.trim(),
       ingredientes: cleanRows.map((row) => ({
         ...row,
+        categoryPath: undefined,
         cantidad: Number(row.cantidad),
       })),
     })
@@ -538,36 +602,86 @@ function RecipeForm({
       <div className="form-row">
         <label>Ingredientes</label>
         <div className="recipe-rows">
-          {rows.map((row) => (
-            <div key={row.id} className="recipe-row">
-              <select
-                value={row.ingredientId}
-                onChange={(e) => updateRow(row.id, { ingredientId: e.target.value })}
-              >
-                <option value="">Seleccionar ingrediente</option>
-                {ingredientOptions.map((ing) => (
-                  <option key={ing.id} value={ing.id}>
-                    {ing.path} → {ing.nombre}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min="0"
-                placeholder="Cantidad"
-                value={row.cantidad}
-                onChange={(e) => updateRow(row.id, { cantidad: e.target.value })}
-              />
-              <input
-                placeholder="Unidad (g, ml, taza...)"
-                value={row.unidad}
-                onChange={(e) => updateRow(row.id, { unidad: e.target.value })}
-              />
-              <button className="danger" onClick={() => removeRow(row.id)}>
-                Eliminar
-              </button>
-            </div>
-          ))}
+          {rows.map((row) => {
+            const rootCategories = categoriesByParent.get('root') || []
+            const path = row.categoryPath || []
+            const currentCategoryId = path.length > 0 ? path[path.length - 1] : null
+            const ingredientCandidates = currentCategoryId
+              ? ingredients.filter((ing) => ing.parentId === currentCategoryId)
+              : []
+
+            return (
+              <div key={row.id} className="recipe-row">
+                <div className="cascade">
+                  <select
+                    value={path[0] || ''}
+                    onChange={(e) => updateCategoryLevel(row.id, 0, e.target.value || null)}
+                  >
+                    <option value="">Categoría</option>
+                    {rootCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.nombre}
+                      </option>
+                    ))}
+                  </select>
+                  {path[0] &&
+                    Array.from({ length: path.length }).map((_, index) => {
+                      const parentId = path[index]
+                      const children = categoriesByParent.get(parentId) || []
+                      if (children.length === 0) return null
+                      const nextValue = path[index + 1] || ''
+                      return (
+                        <select
+                          key={`${row.id}-level-${index + 1}`}
+                          value={nextValue}
+                          onChange={(e) => updateCategoryLevel(row.id, index + 1, e.target.value || null)}
+                        >
+                          <option value="">Subcategoría</option>
+                          {children.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.nombre}
+                            </option>
+                          ))}
+                        </select>
+                      )
+                    })}
+                </div>
+                <select
+                  value={row.ingredientId}
+                  onChange={(e) => updateRow(row.id, { ingredientId: e.target.value })}
+                  disabled={!currentCategoryId || ingredientCandidates.length === 0}
+                >
+                  <option value="">Ingrediente final</option>
+                  {ingredientCandidates.map((ing) => (
+                    <option key={ing.id} value={ing.id}>
+                      {ing.nombre}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Cantidad"
+                  value={row.cantidad}
+                  onChange={(e) => updateRow(row.id, { cantidad: e.target.value })}
+                />
+                <select
+                  value={row.unidad}
+                  onChange={(e) => updateRow(row.id, { unidad: e.target.value })}
+                >
+                  <option value="">Unidad</option>
+                  {units.map((unit) => (
+                    <option key={unit} value={unit}>
+                      {unit}
+                    </option>
+                  ))}
+                </select>
+                <button className="danger" onClick={() => removeRow(row.id)}>
+                  Eliminar
+                </button>
+              </div>
+            )
+          })}
           <button className="secondary" onClick={addRow}>
             Agregar ingrediente
           </button>
@@ -708,7 +822,8 @@ function RecetasPage({ categories, ingredients, recipes, setRecipes }) {
         <div>
           <h2>{editing ? 'Editar receta' : 'Nueva receta'}</h2>
           <RecipeForm
-            ingredientOptions={ingredientOptions}
+            categories={categories}
+            ingredients={ingredients}
             initialRecipe={editing}
             onSave={saveRecipe}
             onCancel={editing ? () => setEditing(null) : null}
